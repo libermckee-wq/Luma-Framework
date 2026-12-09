@@ -537,6 +537,10 @@ namespace
 #if ENABLE_FSR4 || ENABLE_XESS || ENABLE_FG
       { CompileTimeStringHash("Copy Depth CS"), { "Luma_CopyDepth_CS", reshade::api::pipeline_subobject_type::compute_shader } },
 #endif
+#if ENABLE_FG
+      { CompileTimeStringHash("scRGB to HDR10 PS"), { "Luma_scRGBConvert_PS", reshade::api::pipeline_subobject_type::pixel_shader, nullptr, nullptr, { { "HDR10_OUTPUT", "1" } } } },
+      { CompileTimeStringHash("scRGB to SDR PS"), { "Luma_scRGBConvert_PS", reshade::api::pipeline_subobject_type::pixel_shader, nullptr, nullptr, { { "HDR10_OUTPUT", "0" } } } },
+#endif
 
       { CompileTimeStringHash("Draw Purple PS"), { "Luma_DrawColor_PS", reshade::api::pipeline_subobject_type::pixel_shader, nullptr, nullptr, { { "COLOR", "float4(1.0, 0.0, 1.0, 1.0)" } } } },
       { CompileTimeStringHash("Draw Purple CS"), { "Luma_DrawColor_CS", reshade::api::pipeline_subobject_type::compute_shader, nullptr, nullptr, { { "COLOR", "float4(1.0, 0.0, 1.0, 1.0)" } } } },
@@ -2618,7 +2622,98 @@ namespace
                cs->second->AddRef();
                return cs->second.get();
             };
-         device_data.fg_proxy_device = D3D12SwapChainProxy::Device::Create(native_device, get_fg_depth_copy_shader);
+         const auto convert_scrgb_to_output = [&device_data](ID3D11DeviceContext* device_context, ID3D11Resource* source, ID3D11Texture2D* dest, ID3D11RenderTargetView* dest_rtv, UINT width, UINT height, bool hdr10) -> bool
+            {
+               if (!device_context || !source || !dest || !dest_rtv || width == 0 || height == 0 || !device_data.native_device)
+                  return false;
+
+               com_ptr<ID3D11VertexShader> copy_vs;
+               com_ptr<ID3D11PixelShader> convert_ps;
+               {
+                  const std::shared_lock lock(s_mutex_shader_objects);
+                  if (const auto vs_it = device_data.native_vertex_shaders.find(CompileTimeStringHash("Copy VS")); vs_it != device_data.native_vertex_shaders.end())
+                     copy_vs = vs_it->second.get();
+                  const uint32_t ps_hash = hdr10 ? CompileTimeStringHash("scRGB to HDR10 PS") : CompileTimeStringHash("scRGB to SDR PS");
+                  if (const auto ps_it = device_data.native_pixel_shaders.find(ps_hash); ps_it != device_data.native_pixel_shaders.end())
+                     convert_ps = ps_it->second.get();
+               }
+               if (!copy_vs || !convert_ps || !device_data.default_depth_stencil_state || !device_data.default_blend_state)
+                  return false;
+
+               com_ptr<ID3D11Texture2D> source_tex;
+               if (FAILED(source->QueryInterface(&source_tex)) || !source_tex)
+                  return false;
+
+               D3D11_TEXTURE2D_DESC src_desc = {};
+               source_tex->GetDesc(&src_desc);
+
+               com_ptr<ID3D11ShaderResourceView> source_srv;
+               if ((src_desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0 && src_desc.SampleDesc.Count <= 1)
+               {
+                  D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
+                  srv_desc.Format = (src_desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS) ? DXGI_FORMAT_R16G16B16A16_FLOAT : src_desc.Format;
+                  srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                  srv_desc.Texture2D.MipLevels = 1;
+                  srv_desc.Texture2D.MostDetailedMip = 0;
+                  if (FAILED(device_data.native_device->CreateShaderResourceView(source_tex.get(), &srv_desc, &source_srv)) || !source_srv)
+                     return false;
+               }
+               else
+               {
+                  D3D11_TEXTURE2D_DESC staging_desc = {};
+                  if (device_data.fg_scrgb_staging_texture)
+                  {
+                     device_data.fg_scrgb_staging_texture->GetDesc(&staging_desc);
+                  }
+                  const DXGI_FORMAT target_src_format = (src_desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS) ? DXGI_FORMAT_R16G16B16A16_FLOAT : src_desc.Format;
+                  if (!device_data.fg_scrgb_staging_texture || !device_data.fg_scrgb_staging_srv || staging_desc.Width != width || staging_desc.Height != height || staging_desc.Format != target_src_format)
+                  {
+                     device_data.fg_scrgb_staging_texture = nullptr;
+                     device_data.fg_scrgb_staging_srv = nullptr;
+                     D3D11_TEXTURE2D_DESC new_desc = {};
+                     new_desc.Width = width;
+                     new_desc.Height = height;
+                     new_desc.MipLevels = 1;
+                     new_desc.ArraySize = 1;
+                     new_desc.Format = target_src_format;
+                     new_desc.SampleDesc.Count = 1;
+                     new_desc.SampleDesc.Quality = 0;
+                     new_desc.Usage = D3D11_USAGE_DEFAULT;
+                     new_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                     if (FAILED(device_data.native_device->CreateTexture2D(&new_desc, nullptr, &device_data.fg_scrgb_staging_texture)) || !device_data.fg_scrgb_staging_texture)
+                        return false;
+
+                     D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
+                     srv_desc.Format = new_desc.Format;
+                     srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                     srv_desc.Texture2D.MipLevels = 1;
+                     srv_desc.Texture2D.MostDetailedMip = 0;
+                     if (FAILED(device_data.native_device->CreateShaderResourceView(device_data.fg_scrgb_staging_texture.get(), &srv_desc, &device_data.fg_scrgb_staging_srv)) || !device_data.fg_scrgb_staging_srv)
+                        return false;
+                  }
+                  if (src_desc.SampleDesc.Count > 1)
+                  {
+                     device_context->ResolveSubresource(device_data.fg_scrgb_staging_texture.get(), 0, source_tex.get(), 0, target_src_format);
+                  }
+                  else if (src_desc.Width == width && src_desc.Height == height)
+                  {
+                     device_context->CopyResource(device_data.fg_scrgb_staging_texture.get(), source_tex.get());
+                  }
+                  else
+                  {
+                     D3D11_BOX src_box = { 0, 0, 0, min(src_desc.Width, width), min(src_desc.Height, height), 1 };
+                     device_context->CopySubresourceRegion(device_data.fg_scrgb_staging_texture.get(), 0, 0, 0, 0, source_tex.get(), 0, &src_box);
+                  }
+                  source_srv = device_data.fg_scrgb_staging_srv.get();
+               }
+
+               DrawStateStack<DrawStateStackType::SimpleGraphics> draw_state_stack;
+               draw_state_stack.Cache(device_context, device_data.uav_max_count);
+               DrawCustomPixelShader(device_context, device_data.default_depth_stencil_state.get(), device_data.default_blend_state.get(), nullptr, copy_vs.get(), convert_ps.get(), source_srv.get(), dest_rtv, width, height, false, hdr10 ? "Luma scRGB to HDR10" : "Luma scRGB to SDR");
+               draw_state_stack.Restore(device_context);
+               return true;
+            };
+         device_data.fg_proxy_device = D3D12SwapChainProxy::Device::Create(native_device, get_fg_depth_copy_shader, convert_scrgb_to_output);
          if (device_data.fg_proxy_device)
          {
             // Take the first supported selected one (they are in order of preference)
@@ -2639,6 +2734,16 @@ namespace
          }
          if (device_data.fg_type != FG::Type::None)
          {
+            FG::SettingsData initial_fg_settings;
+            bool initial_fg_enabled;
+            {
+               const std::shared_lock lock_reshade(s_mutex_reshade);
+               device_data.fg_game_settings.hdr = (cb_luma_global_settings.DisplayMode >= DisplayModeType::HDR && hdr_enabled_display);
+               initial_fg_settings = device_data.fg_game_settings;
+               initial_fg_settings.generated_frames = fg_generated_frames;
+               initial_fg_enabled = fg_user_enabled && device_data.fg_game_enabled;
+            }
+            device_data.fg_proxy_device->SetFrameGenerationSettings(initial_fg_settings, initial_fg_enabled);
             device_data.fg_proxy_device->SetProxyEnabled(true);
          }
          else
@@ -2807,6 +2912,14 @@ namespace
          device_data.fg_proxy_device = nullptr;
          device_data.fg_type = FG::Type::None;
       }
+      device_data.fg_hudless_rtv = nullptr;
+      device_data.fg_hudless_rtv_source = nullptr;
+      device_data.fg_hudless_comp_srv = nullptr;
+      device_data.fg_hudless_comp_texture = nullptr;
+      device_data.fg_scrgb_cached_srv = nullptr;
+      device_data.fg_scrgb_cached_source = nullptr;
+      device_data.fg_scrgb_staging_srv = nullptr;
+      device_data.fg_scrgb_staging_texture = nullptr;
 #endif // ENABLE_FG
 
       // Execute all Luma callbacks.
@@ -5662,6 +5775,62 @@ namespace
                device_data.ui_latest_original_rtv = nullptr;
                device_data.ui_initial_original_rtv = nullptr;
             }
+
+#if ENABLE_FG
+            if (!needs_debug_draw_texture && device_data.fg_proxy_device)
+            {
+               if (ID3D11Texture2D* pending_hudless = device_data.fg_proxy_device->GetPendingHUDlessTexture())
+               {
+                  D3D11_TEXTURE2D_DESC hudless_desc = {};
+                  pending_hudless->GetDesc(&hudless_desc);
+                  D3D11_TEXTURE2D_DESC comp_desc = {};
+                  if (device_data.fg_hudless_comp_texture)
+                  {
+                     device_data.fg_hudless_comp_texture->GetDesc(&comp_desc);
+                  }
+                  if (!device_data.fg_hudless_comp_texture || !device_data.fg_hudless_comp_srv || comp_desc.Width != hudless_desc.Width || comp_desc.Height != hudless_desc.Height || comp_desc.Format != hudless_desc.Format)
+                  {
+                     device_data.fg_hudless_comp_texture = nullptr;
+                     device_data.fg_hudless_comp_srv = nullptr;
+                     D3D11_TEXTURE2D_DESC new_desc = {};
+                     new_desc.Width = hudless_desc.Width;
+                     new_desc.Height = hudless_desc.Height;
+                     new_desc.MipLevels = 1;
+                     new_desc.ArraySize = 1;
+                     new_desc.Format = hudless_desc.Format;
+                     new_desc.SampleDesc.Count = 1;
+                     new_desc.SampleDesc.Quality = 0;
+                     new_desc.Usage = D3D11_USAGE_DEFAULT;
+                     new_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                     if (SUCCEEDED(device_data.native_device->CreateTexture2D(&new_desc, nullptr, &device_data.fg_hudless_comp_texture)) && device_data.fg_hudless_comp_texture)
+                     {
+                        D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
+                        srv_desc.Format = new_desc.Format;
+                        srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                        srv_desc.Texture2D.MipLevels = 1;
+                        srv_desc.Texture2D.MostDetailedMip = 0;
+                        device_data.native_device->CreateShaderResourceView(device_data.fg_hudless_comp_texture.get(), &srv_desc, &device_data.fg_hudless_comp_srv);
+                     }
+                  }
+                  if (device_data.fg_hudless_rtv_source != pending_hudless || !device_data.fg_hudless_rtv)
+                  {
+                     device_data.fg_hudless_rtv = nullptr;
+                     device_data.fg_hudless_rtv_source = nullptr;
+                     if (SUCCEEDED(device_data.native_device->CreateRenderTargetView(pending_hudless, nullptr, &device_data.fg_hudless_rtv)) && device_data.fg_hudless_rtv)
+                     {
+                        device_data.fg_hudless_rtv_source = pending_hudless;
+                     }
+                  }
+                  if (device_data.fg_hudless_comp_texture && device_data.fg_hudless_comp_srv && device_data.fg_hudless_rtv)
+                  {
+                     native_device_context->CopyResource(device_data.fg_hudless_comp_texture.get(), pending_hudless);
+                     ID3D11ShaderResourceView* const null_srv = nullptr;
+                     native_device_context->PSSetShaderResources(1, 1, &null_srv);
+                     DrawCustomPixelShader(native_device_context, device_data.default_depth_stencil_state.get(), device_data.default_blend_state.get(), nullptr, device_data.native_vertex_shaders[CompileTimeStringHash("Copy VS")].get(), device_data.native_pixel_shaders[CompileTimeStringHash("Display Composition")].get(), device_data.fg_hudless_comp_srv.get(), device_data.fg_hudless_rtv.get(), hudless_desc.Width, hudless_desc.Height, false, "Luma HUDless Display Composition");
+                  }
+               }
+            }
+#endif // ENABLE_FG
 
             draw_state_stack.Restore(native_device_context);
 
@@ -9416,6 +9585,7 @@ namespace
                const std::shared_lock lock_reshade(s_mutex_reshade);
                fg_settings = device_data.fg_game_settings;
                fg_settings.generated_frames = fg_generated_frames;
+               fg_settings.hdr = (cb_luma_global_settings.DisplayMode >= DisplayModeType::HDR && hdr_enabled_display);
                fg_enabled = fg_user_enabled && device_data.fg_game_enabled;
             }
             device_data.fg_proxy_device->SetFrameGenerationSettings(fg_settings, fg_enabled);

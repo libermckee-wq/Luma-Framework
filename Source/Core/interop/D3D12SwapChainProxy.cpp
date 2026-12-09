@@ -277,13 +277,19 @@ namespace D3D12SwapChainProxy
             // Same as the other interop users, leak everything instead of risking a crash if the GPU might still be using the resources
             Log(reshade::log::level::warning, "Leaking the DX12 resources, as the GPU might still be using them");
             for (auto& input : inputs)
+            {
+               input.raw_texture_11.Detach();
                new D3D12Interop::SharedTexture(std::move(input.texture));
+            }
             new D3D12Interop::SharedTexture(std::move(back_buffer));
             new D3D12Interop::Context(std::move(interop));
             return;
          }
          for (auto& input : inputs)
+         {
+            input.raw_texture_11.Reset();
             input.texture = {};
+         }
          back_buffer = {};
          dxgi_factory.Reset();
          idle_fence.Reset();
@@ -292,7 +298,7 @@ namespace D3D12SwapChainProxy
          D3D12Interop::Deinit(interop);
       }
 
-      bool Initialize(ID3D11Device* native_device, std::function<ID3D11ComputeShader*()> get_depth_copy_shader)
+      bool Initialize(ID3D11Device* native_device, std::function<ID3D11ComputeShader*()> get_depth_copy_shader, ConvertScRGBFn convert_scrgb_fn)
       {
          HRESULT hr = native_device->QueryInterface(IID_PPV_ARGS(&d3d11_device));
          if (FAILED(hr))
@@ -312,6 +318,7 @@ namespace D3D12SwapChainProxy
                return false;
          }
          interop.get_depth_copy_shader = std::move(get_depth_copy_shader);
+         convert_scrgb = std::move(convert_scrgb_fn);
 
          const auto create_factory = reinterpret_cast<PFN_CreateDXGIFactory2>(GetProcAddress(LoadLibraryW(L"dxgi.dll"), "CreateDXGIFactory2")); // Never freed, it's a system dll
          ComPtr<IDXGIFactory2> created_factory;
@@ -512,15 +519,42 @@ namespace D3D12SwapChainProxy
                return false;
             D3D11_TEXTURE2D_DESC desc;
             texture->GetDesc(&desc);
-            if (desc.MipLevels != 1 || desc.ArraySize != 1 || desc.SampleDesc.Count != 1)
+            if (desc.ArraySize != 1 || desc.SampleDesc.Count != 1)
             {
                ASSERT_ONCE_MSG(false, "Unsupported Frame Generation input texture");
                return false;
             }
             const DXGI_FORMAT format = DXGI_FORMAT(reshade::api::format_to_default_typed(reshade::api::format(desc.Format), 0));
-            if (!D3D12Interop::UpdateSharedTexture(interop, input.texture, desc.Width, desc.Height, format, false))
-               return false;
-            immediate_context->CopyResource(input.texture.resource_11.Get(), resource);
+            if (format == DXGI_FORMAT_R16G16B16A16_FLOAT && (type == FG::InputType::HUDless || type == FG::InputType::UI))
+            {
+               if (!input.raw_texture_11 || input.raw_width != desc.Width || input.raw_height != desc.Height)
+               {
+                  input.raw_texture_11.Reset();
+                  D3D11_TEXTURE2D_DESC raw_desc = {};
+                  raw_desc.Width = desc.Width;
+                  raw_desc.Height = desc.Height;
+                  raw_desc.MipLevels = 1;
+                  raw_desc.ArraySize = 1;
+                  raw_desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+                  raw_desc.SampleDesc.Count = 1;
+                  raw_desc.Usage = D3D11_USAGE_DEFAULT;
+                  raw_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+                  if (FAILED(d3d11_device->CreateTexture2D(&raw_desc, nullptr, &input.raw_texture_11)))
+                     return false;
+                  input.raw_width = desc.Width;
+                  input.raw_height = desc.Height;
+               }
+               immediate_context->CopySubresourceRegion(input.raw_texture_11.Get(), 0, 0, 0, 0, resource, 0, nullptr);
+            }
+            else
+            {
+               input.raw_texture_11.Reset();
+               input.raw_width = 0;
+               input.raw_height = 0;
+               if (!D3D12Interop::UpdateSharedTexture(interop, input.texture, desc.Width, desc.Height, format, false))
+                  return false;
+               immediate_context->CopySubresourceRegion(input.texture.resource_11.Get(), 0, 0, 0, 0, resource, 0, nullptr);
+            }
          }
          input.ready = true;
          input.left = left;
@@ -528,6 +562,13 @@ namespace D3D12SwapChainProxy
          input.width = width;
          input.height = height;
          return true;
+      }
+
+      ID3D11Texture2D* GetPendingHUDlessTexture() const override
+      {
+         const std::lock_guard lock(mutex);
+         const InputData& input = inputs[size_t(FG::InputType::HUDless)];
+         return (input.ready && input.raw_texture_11) ? input.raw_texture_11.Get() : nullptr;
       }
 
       void SetFrameConstants(const FG::FrameConstants& constants) override
@@ -542,6 +583,9 @@ namespace D3D12SwapChainProxy
       struct InputData
       {
          D3D12Interop::SharedTexture texture;
+         ComPtr<ID3D11Texture2D> raw_texture_11;
+         UINT raw_width = 0;
+         UINT raw_height = 0;
          bool ready = false;
          uint32_t left = 0;
          uint32_t top = 0;
@@ -552,6 +596,7 @@ namespace D3D12SwapChainProxy
       ComPtr<ID3D11Device> d3d11_device;
       ComPtr<ID3D11DeviceContext4> d3d11_context; // Immediate context
       D3D12Interop::Context interop; // Its queue is the one we present with
+      ConvertScRGBFn convert_scrgb;
       ComPtr<IDXGIFactory2> dxgi_factory; // Native
       bool tearing_supported = false;
       ComPtr<ID3D12Fence> idle_fence;
@@ -620,8 +665,12 @@ namespace D3D12SwapChainProxy
          if (FAILED(hr))
             return hr;
 
-         const DXGI_FORMAT format = GetFlipModelSwapChainFormat(original_desc.BufferDesc.Format);
-         if (format == DXGI_FORMAT_UNKNOWN)
+         const DXGI_FORMAT flip_format = GetFlipModelSwapChainFormat(original_desc.BufferDesc.Format);
+         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+         DXGI_COLOR_SPACE_TYPE target_color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+         bool converts_scrgb = false;
+         bool hdr10 = false;
+         if (!GetTargetFormatAndColorSpace(flip_format, format, target_color_space, converts_scrgb, hdr10))
          {
             Log(reshade::log::level::error, std::format("Unsupported swapchain format {}", int(original_desc.BufferDesc.Format)));
             return E_INVALIDARG;
@@ -697,19 +746,65 @@ namespace D3D12SwapChainProxy
       }
 
       // Copies the color space set by the game (or Luma) on the original swapchain, given that's the one they see
-      void SyncColorSpace()
+      DXGI_COLOR_SPACE_TYPE GetOriginalColorSpace(DXGI_FORMAT flip_format) const
       {
-         if (!d3d12_swapchain)
-            return;
          DXGI_COLOR_SPACE_TYPE original_color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
          UINT size = sizeof(original_color_space);
          IDXGISwapChain* const source = original_native ? original_native.Get() : original.Get();
          if (FAILED(source->GetPrivateData(SKID_SwapChainColorSpace, &size, &original_color_space)) || size != sizeof(original_color_space))
          {
             // Fall back on the default color space for the format
-            original_color_space = d3d12_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+            original_color_space = flip_format == DXGI_FORMAT_R16G16B16A16_FLOAT ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
          }
-         ApplyColorSpace(original_color_space);
+         return original_color_space;
+      }
+
+      bool GetTargetFormatAndColorSpace(DXGI_FORMAT flip_format, DXGI_FORMAT& out_format, DXGI_COLOR_SPACE_TYPE& out_color_space, bool& out_converts_scrgb, bool& out_hdr10) const
+      {
+         if (flip_format == DXGI_FORMAT_UNKNOWN)
+            return false;
+         out_color_space = GetOriginalColorSpace(flip_format);
+         out_format = flip_format;
+         out_converts_scrgb = false;
+         out_hdr10 = (out_color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+         if (flip_format == DXGI_FORMAT_R16G16B16A16_FLOAT && fg_implementation && fg_instance_data && !fg_instance_data->supports_scrgb_hdr && device->convert_scrgb)
+         {
+            out_converts_scrgb = true;
+            if (device->fg_settings.hdr)
+            {
+               out_format = DXGI_FORMAT_R10G10B10A2_UNORM;
+               out_color_space = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+               out_hdr10 = true;
+            }
+            else
+            {
+               out_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+               out_color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+               out_hdr10 = false;
+            }
+         }
+         return true;
+      }
+
+      void SyncColorSpace()
+      {
+         if (!d3d12_swapchain)
+            return;
+         DXGI_SWAP_CHAIN_DESC original_desc = {};
+         DXGI_FORMAT flip_format = d3d12_desc.Format;
+         if (SUCCEEDED(original->GetDesc(&original_desc)))
+         {
+            const DXGI_FORMAT detected = GetFlipModelSwapChainFormat(original_desc.BufferDesc.Format);
+            if (detected != DXGI_FORMAT_UNKNOWN)
+               flip_format = detected;
+         }
+         DXGI_FORMAT target_format = DXGI_FORMAT_UNKNOWN;
+         DXGI_COLOR_SPACE_TYPE target_color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+         bool converts_scrgb = false;
+         bool hdr10 = false;
+         if (!GetTargetFormatAndColorSpace(flip_format, target_format, target_color_space, converts_scrgb, hdr10))
+            return;
+         ApplyColorSpace(target_color_space);
       }
 
       void ApplyColorSpace(DXGI_COLOR_SPACE_TYPE new_color_space)
@@ -732,8 +827,12 @@ namespace D3D12SwapChainProxy
          DXGI_SWAP_CHAIN_DESC original_desc = {};
          if (FAILED(original->GetDesc(&original_desc)))
             return false;
-         const DXGI_FORMAT format = GetFlipModelSwapChainFormat(original_desc.BufferDesc.Format);
-         if (format == DXGI_FORMAT_UNKNOWN)
+         const DXGI_FORMAT flip_format = GetFlipModelSwapChainFormat(original_desc.BufferDesc.Format);
+         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+         DXGI_COLOR_SPACE_TYPE target_color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+         bool converts_scrgb = false;
+         bool hdr10 = false;
+         if (!GetTargetFormatAndColorSpace(flip_format, format, target_color_space, converts_scrgb, hdr10))
             return false;
          if (hidden_window)
             hidden_window->Resize(original_desc.BufferDesc.Width, original_desc.BufferDesc.Height);
@@ -777,20 +876,70 @@ namespace D3D12SwapChainProxy
             return;
          D3D11_TEXTURE2D_DESC back_buffer_desc;
          back_buffer_texture->GetDesc(&back_buffer_desc);
-         const DXGI_FORMAT format = GetFlipModelSwapChainFormat(back_buffer_desc.Format);
-         if (format == DXGI_FORMAT_UNKNOWN || back_buffer_desc.SampleDesc.Count != 1)
+         const DXGI_FORMAT flip_format = GetFlipModelSwapChainFormat(back_buffer_desc.Format);
+         DXGI_FORMAT target_format = DXGI_FORMAT_UNKNOWN;
+         DXGI_COLOR_SPACE_TYPE target_color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+         bool converts_scrgb = false;
+         bool target_hdr10 = false;
+         if (!GetTargetFormatAndColorSpace(flip_format, target_format, target_color_space, converts_scrgb, target_hdr10) || back_buffer_desc.SampleDesc.Count != 1)
          {
             ASSERT_ONCE(false);
             return;
          }
          // The game swapchain might have been resized without us knowing about it (if ReShade wraps this swapchain, or the format was changed by Luma)
-         if (back_buffer_desc.Width != d3d12_desc.Width || back_buffer_desc.Height != d3d12_desc.Height || format != d3d12_desc.Format)
+         if (back_buffer_desc.Width != d3d12_desc.Width || back_buffer_desc.Height != d3d12_desc.Height || target_format != d3d12_desc.Format)
          {
-            if (!ResizeD3D12SwapChain() || back_buffer_desc.Width != d3d12_desc.Width || back_buffer_desc.Height != d3d12_desc.Height || format != d3d12_desc.Format)
+            if (!ResizeD3D12SwapChain() || back_buffer_desc.Width != d3d12_desc.Width || back_buffer_desc.Height != d3d12_desc.Height || target_format != d3d12_desc.Format)
                return;
          }
 
-         SyncColorSpace();
+         if (converts_scrgb)
+         {
+            color_space_set = false;
+            ApplyColorSpace(target_color_space);
+         }
+         else
+         {
+            SyncColorSpace();
+         }
+
+         D3D12Interop::Context& interop = device->interop;
+         if (!D3D12Interop::UpdateSharedTexture(interop, device->back_buffer, back_buffer_desc.Width, back_buffer_desc.Height, target_format, false, converts_scrgb))
+            return;
+         if (converts_scrgb)
+         {
+            if (!device->convert_scrgb(device->d3d11_context.Get(), back_buffer, device->back_buffer.resource_11.Get(), device->back_buffer.rtv_11.Get(), back_buffer_desc.Width, back_buffer_desc.Height, target_hdr10))
+               return;
+         }
+         else
+         {
+            // Same format family, so it's allowed even if the back buffer was sRGB (or typeless)
+            device->d3d11_context->CopyResource(device->back_buffer.resource_11.Get(), back_buffer);
+         }
+
+         // Convert/copy any FP16 HUDless / UI inputs into the target format before building DX12 FrameData
+         for (size_t i = size_t(FG::InputType::HUDless); i <= size_t(FG::InputType::UI); i++)
+         {
+            DeviceImpl::InputData& input = device->inputs[i];
+            if (!input.ready || !input.raw_texture_11)
+               continue;
+            const bool input_convert = (target_format != DXGI_FORMAT_R16G16B16A16_FLOAT);
+            const DXGI_FORMAT input_format = input_convert ? target_format : DXGI_FORMAT_R16G16B16A16_FLOAT;
+            if (!D3D12Interop::UpdateSharedTexture(interop, input.texture, input.raw_width, input.raw_height, input_format, false, input_convert))
+            {
+               input.ready = false;
+               continue;
+            }
+            if (input_convert)
+            {
+               if (!device->convert_scrgb(device->d3d11_context.Get(), input.raw_texture_11.Get(), input.texture.resource_11.Get(), input.texture.rtv_11.Get(), input.raw_width, input.raw_height, target_hdr10))
+                  input.ready = false;
+            }
+            else
+            {
+               device->d3d11_context->CopyResource(input.texture.resource_11.Get(), input.raw_texture_11.Get());
+            }
+         }
 
          // Frame Generation settings, before touching the swapchain buffers, as the swapchain might need to be re-created
          FG::FrameData frame_data;
@@ -821,12 +970,6 @@ namespace D3D12SwapChainProxy
             if (fg_implementation->NeedsSwapchainRecreation(fg_instance_data) && !RecreateD3D12SwapChain())
                return;
          }
-
-         D3D12Interop::Context& interop = device->interop;
-         if (!D3D12Interop::UpdateSharedTexture(interop, device->back_buffer, back_buffer_desc.Width, back_buffer_desc.Height, format, false))
-            return;
-         // Same format family, so it's allowed even if the back buffer was sRGB (or typeless)
-         device->d3d11_context->CopyResource(device->back_buffer.resource_11.Get(), back_buffer);
 
          ID3D12GraphicsCommandList* const command_list = D3D12Interop::BeginCommandList(interop, device->d3d11_context.Get());
          if (!command_list)
@@ -1120,7 +1263,7 @@ namespace D3D12SwapChainProxy
          if (d3d12_swapchain)
          {
             color_space_set = false;
-            ApplyColorSpace(color_space_type);
+            SyncColorSpace();
          }
          return hr;
       }
@@ -1371,12 +1514,12 @@ namespace D3D12SwapChainProxy
       return it != hidden_to_game_windows.end() ? it->second : window;
    }
 
-   std::shared_ptr<Device> Device::Create(ID3D11Device* native_device, std::function<ID3D11ComputeShader*()> get_depth_copy_shader)
+   std::shared_ptr<Device> Device::Create(ID3D11Device* native_device, std::function<ID3D11ComputeShader*()> get_depth_copy_shader, ConvertScRGBFn convert_scrgb)
    {
       if (!native_device)
          return nullptr;
       auto device = std::make_shared<DeviceImpl>();
-      if (!device->Initialize(native_device, std::move(get_depth_copy_shader)))
+      if (!device->Initialize(native_device, std::move(get_depth_copy_shader), std::move(convert_scrgb)))
          return nullptr;
       return device;
    }

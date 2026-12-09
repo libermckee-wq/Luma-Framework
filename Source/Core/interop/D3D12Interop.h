@@ -26,6 +26,7 @@ namespace D3D12Interop
       Microsoft::WRL::ComPtr<ID3D11Texture2D> resource_11;
       Microsoft::WRL::ComPtr<ID3D12Resource> resource_12;
       Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> uav_11; // Only if created with unordered access
+      Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv_11; // Only if created as render target
       UINT width = 0;
       UINT height = 0;
       DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
@@ -65,7 +66,7 @@ namespace D3D12Interop
    void Deinit(Context& context);
 
    // (Re)creates the texture if it doesn't match the size and format (waiting for the GPU to be done with the previous one)
-   bool UpdateSharedTexture(Context& context, SharedTexture& texture, UINT width, UINT height, DXGI_FORMAT format, bool unordered_access);
+   bool UpdateSharedTexture(Context& context, SharedTexture& texture, UINT width, UINT height, DXGI_FORMAT format, bool unordered_access, bool render_target = false);
    // Same, but mirroring a DX11 2D texture, copied to and from with whole resource copies. Mips, arrays, MSAA and sRGB aren't supported (the latter would need sRGB views).
    // A depth texture is mirrored as R32_FLOAT, filled by "CopyDepth()", as DX12 libraries can't read DX11 depth stencil textures.
    bool UpdateSharedTextureFrom(Context& context, SharedTexture& texture, ID3D11Resource* source, bool is_depth, bool unordered_access);

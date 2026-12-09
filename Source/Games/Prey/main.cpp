@@ -1,5 +1,8 @@
 // TODO: rename mod to "Prey (2017)" if possible (VS project, shaders and code folder, define, mod name in c++ etc)
 #define GAME_PREY 1
+#if ENABLE_FRAME_GENERATION && !defined(ENABLE_POST_DRAW_DISPATCH_CALLBACK)
+#define ENABLE_POST_DRAW_DISPATCH_CALLBACK 1
+#endif
 
 #include "..\..\Core\core.hpp"
 
@@ -112,6 +115,14 @@ struct GameDeviceDataPrey final : public GameDeviceData
    std::atomic<bool> prey_taa_active = false; // Instant version of "taa_detected".
    // Index 0 is one frame ago, index 1 is two frames ago
    bool previous_prey_taa_active[2] = { false, false };
+
+#if ENABLE_FG
+   uint32_t fg_render_width = 0;
+   uint32_t fg_render_height = 0;
+   bool fg_dynamic_resolution = false;
+   bool fg_inputs_valid = false;
+   bool fg_hudless_captured = false;
+#endif // ENABLE_FG
 };
 
 namespace
@@ -129,6 +140,8 @@ namespace
    Matrix44F nearest_projection_matrix; // For first person weapons (view model)
    Matrix44F previous_projection_matrix;
    Matrix44F previous_nearest_projection_matrix;
+   Matrix44F world_to_view_matrix;
+   Matrix44F previous_world_to_view_matrix;
    Matrix44F reprojection_matrix;
    float2 previous_projection_jitters = { 0, 0 };
    float2 projection_jitters = { 0, 0 };
@@ -193,6 +206,23 @@ public:
    {
       return *static_cast<GameDeviceDataPrey*>(device_data.game);
    }
+
+#if ENABLE_FG
+   static void CaptureHUDlessFromRTV(ID3D11DeviceContext* native_device_context, const DeviceData& device_data, GameDeviceDataPrey& game_device_data)
+   {
+      com_ptr<ID3D11RenderTargetView> rtv0;
+      native_device_context->OMGetRenderTargets(1, &rtv0, nullptr);
+      if (rtv0)
+      {
+         com_ptr<ID3D11Resource> hudless_res;
+         rtv0->GetResource(&hudless_res);
+         if (hudless_res && SetFrameGenerationInput(native_device_context, device_data, FG::InputType::HUDless, hudless_res.get()))
+         {
+            game_device_data.fg_hudless_captured = true;
+         }
+      }
+   }
+#endif // ENABLE_FG
 
    void OnLoad(std::filesystem::path& file_path, bool failed) override
    {
@@ -1003,6 +1033,15 @@ public:
          {
             game_device_data.has_drawn_upscaling = true;
          }
+
+#if ENABLE_FG
+         if (IsFrameGenerationActive(device_data) && game_device_data.fg_inputs_valid && !game_device_data.prey_drs_active && original_draw_dispatch_func)
+         {
+            (*original_draw_dispatch_func)();
+            CaptureHUDlessFromRTV(native_device_context, device_data, game_device_data);
+            return DrawOrDispatchOverrideType::Replaced;
+         }
+#endif // ENABLE_FG
       }
 
       // SMAA
@@ -1022,6 +1061,20 @@ public:
          {
             game_device_data.has_drawn_upscaling = true;
             assert(device_data.has_drawn_main_post_processing && game_device_data.prey_drs_active);
+#if ENABLE_FG
+            if (IsFrameGenerationActive(device_data) && game_device_data.fg_inputs_valid && original_draw_dispatch_func)
+            {
+               if (is_custom_pass && !updated_cbuffers)
+               {
+                  SetLumaConstantBuffers(native_device_context, cmd_list_data, device_data, stages, LumaConstantBufferType::LumaSettings);
+                  SetLumaConstantBuffers(native_device_context, cmd_list_data, device_data, stages, LumaConstantBufferType::LumaData);
+                  updated_cbuffers = true;
+               }
+               (*original_draw_dispatch_func)();
+               CaptureHUDlessFromRTV(native_device_context, device_data, game_device_data);
+               return DrawOrDispatchOverrideType::Replaced;
+            }
+#endif // ENABLE_FG
          }
          // Between DLSS SR and upscaling, force the viewport to the full render target resolution at all times, because we upscaled early.
          // Usually this matches the swapchain output resolution, but some lens optics passes actually draw on textures with a different resolution (independently of the game render/output res).
@@ -1428,6 +1481,51 @@ public:
                      device_data.sr_output_color = nullptr;
                   }
 
+#if ENABLE_FG
+                  if (IsFrameGenerationActive(device_data))
+                  {
+                     FG::FrameConstants frame_constants = {};
+                     const Matrix44F world_to_view_row = world_to_view_matrix;
+                     Matrix44F view_to_clip_unjittered = projection_matrix;
+                     view_to_clip_unjittered.m02 = 0.f;
+                     view_to_clip_unjittered.m12 = 0.f;
+                     const Matrix44F view_to_clip_row = view_to_clip_unjittered.GetTransposed();
+                     const Matrix44F prev_world_to_view_row = device_data.has_drawn_main_post_processing_previous ? previous_world_to_view_matrix : world_to_view_row;
+                     Matrix44F prev_view_to_clip_unjittered = device_data.has_drawn_main_post_processing_previous ? previous_projection_matrix : projection_matrix;
+                     prev_view_to_clip_unjittered.m02 = 0.f;
+                     prev_view_to_clip_unjittered.m12 = 0.f;
+                     const Matrix44F prev_view_to_clip_row = prev_view_to_clip_unjittered.GetTransposed();
+
+                     std::memcpy(frame_constants.world_to_view, &world_to_view_row, sizeof(frame_constants.world_to_view));
+                     std::memcpy(frame_constants.view_to_clip, &view_to_clip_row, sizeof(frame_constants.view_to_clip));
+                     std::memcpy(frame_constants.prev_world_to_view, &prev_world_to_view_row, sizeof(frame_constants.prev_world_to_view));
+                     std::memcpy(frame_constants.prev_view_to_clip, &prev_view_to_clip_row, sizeof(frame_constants.prev_view_to_clip));
+                     frame_constants.has_view_matrix = true;
+                     frame_constants.has_projection_matrix = true;
+                     frame_constants.has_prev_matrices = device_data.has_drawn_main_post_processing_previous;
+
+                     frame_constants.jitter_x = draw_data.jitter_x;
+                     frame_constants.jitter_y = draw_data.jitter_y;
+                     frame_constants.mvs_x_scale = static_cast<float>(render_width_dlss);
+                     frame_constants.mvs_y_scale = static_cast<float>(render_height_dlss);
+
+                     frame_constants.near_plane = draw_data.near_plane;
+                     frame_constants.far_plane = draw_data.far_plane;
+                     frame_constants.vert_fov = draw_data.vert_fov;
+                     frame_constants.aspect_ratio = (render_height_dlss > 0) ? (static_cast<float>(render_width_dlss) / static_cast<float>(render_height_dlss)) : (device_data.output_resolution.x / device_data.output_resolution.y);
+                     frame_constants.reset = reset_dlss;
+                     frame_constants.frame_time_ms = draw_data.time_delta > 0.f ? (draw_data.time_delta * 1000.f) : 0.f;
+
+                     SetFrameGenerationConstants(device_data, frame_constants);
+                     const bool depth_ok = SetFrameGenerationInput(native_device_context, device_data, FG::InputType::Depth, depth_buffer.get(), 0, 0, render_width_dlss, render_height_dlss);
+                     const bool mvs_ok = SetFrameGenerationInput(native_device_context, device_data, FG::InputType::MotionVectors, game_device_data.sr_motion_vectors.get(), 0, 0, render_width_dlss, render_height_dlss);
+                     game_device_data.fg_render_width = render_width_dlss;
+                     game_device_data.fg_render_height = render_height_dlss;
+                     game_device_data.fg_dynamic_resolution = game_device_data.prey_drs_detected;
+                     game_device_data.fg_inputs_valid = depth_ok && mvs_ok;
+                  }
+#endif // ENABLE_FG
+
                   return DrawOrDispatchOverrideType::Replaced; // "Cancel" the previously set draw call, DLSS has taken care of it
                }
                // SR Failed, suppress it for this frame and fall back on SMAA/TAA, hoping that anything before would have been rendered correctly for it already (otherwise it will start being correct in the next frame, given we suppress it (until manually toggled again, given that it'd likely keep failing))
@@ -1513,6 +1611,24 @@ public:
          device_data.sr_scene_exposure = 1.f;
          device_data.sr_scene_pre_exposure = 1.f;
       }
+#if ENABLE_FG
+      if (IsFrameGenerationActive(device_data))
+      {
+         FG::SettingsData fg_settings;
+         fg_settings.render_width = game_device_data.fg_render_width > 0 ? game_device_data.fg_render_width : static_cast<unsigned int>(std::lrintf(device_data.render_resolution.x));
+         fg_settings.render_height = game_device_data.fg_render_height > 0 ? game_device_data.fg_render_height : static_cast<unsigned int>(std::lrintf(device_data.render_resolution.y));
+         fg_settings.dynamic_resolution = game_device_data.fg_dynamic_resolution;
+         fg_settings.inverted_depth = true;
+         fg_settings.mvs_jittered = true;
+         const bool enable_fg = device_data.has_drawn_main_post_processing && device_data.has_drawn_sr && game_device_data.fg_inputs_valid;
+         SetFrameGenerationSettings(device_data, fg_settings, enable_fg);
+      }
+      game_device_data.fg_render_width = 0;
+      game_device_data.fg_render_height = 0;
+      game_device_data.fg_dynamic_resolution = false;
+      game_device_data.fg_inputs_valid = false;
+      game_device_data.fg_hudless_captured = false;
+#endif // ENABLE_FG
       game_device_data.has_drawn_ssao = false;
       game_device_data.has_drawn_ssao_denoise = false;
       game_device_data.has_drawn_ssr = false;
@@ -1531,6 +1647,7 @@ public:
       device_data.previous_render_resolution = device_data.render_resolution;
       previous_projection_matrix = projection_matrix;
       previous_nearest_projection_matrix = nearest_projection_matrix;
+      previous_world_to_view_matrix = world_to_view_matrix;
       previous_projection_jitters = projection_jitters;
       cb_per_view_global_previous = cb_per_view_global;
       reprojection_matrix.SetIdentity();
@@ -1819,6 +1936,11 @@ public:
          // NOTE: we could just save the first one we found, it should always be jittered and "correct".
          projection_matrix = current_projection_matrix;
          nearest_projection_matrix = current_nearest_projection_matrix;
+         world_to_view_matrix = cb_per_view_global.CV_ViewMatr.GetTransposed();
+         if (!device_data.has_drawn_main_post_processing_previous)
+         {
+            previous_world_to_view_matrix = world_to_view_matrix;
+         }
 
          const auto projection_jitters_copy = projection_jitters;
 
@@ -2370,6 +2492,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
       luma_ui_cbuffer_index = 7;
 
       reprojection_matrix.SetIdentity();
+      world_to_view_matrix.SetIdentity();
+      previous_world_to_view_matrix.SetIdentity();
 
       // Define the pixel shader of some important passes we can use to determine where we are within the rendering pipeline:
       

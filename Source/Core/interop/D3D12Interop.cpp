@@ -49,7 +49,7 @@ namespace D3D12Interop
          return true;
       }
 
-      bool CreateSharedTexture(Context& context, SharedTexture& texture, UINT width, UINT height, DXGI_FORMAT format, bool unordered_access)
+      bool CreateSharedTexture(Context& context, SharedTexture& texture, UINT width, UINT height, DXGI_FORMAT format, bool unordered_access, bool render_target = false)
       {
          // Created on DX11 with a legacy (non NT) shared handle, and opened on DX12.
          // DX12 created textures failed to open on DX11 in some setups (E_INVALIDARG), legacy handles are also the most compatible (e.g. with the ReShade proxy).
@@ -62,7 +62,9 @@ namespace D3D12Interop
          desc.Format = format;
          desc.SampleDesc.Count = 1;
          desc.Usage = D3D11_USAGE_DEFAULT;
-         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | (unordered_access ? D3D11_BIND_UNORDERED_ACCESS : 0);
+         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE
+            | (unordered_access ? D3D11_BIND_UNORDERED_ACCESS : 0)
+            | (render_target ? D3D11_BIND_RENDER_TARGET : 0);
          desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
          ComPtr<IDXGIResource> dxgi_resource;
          HANDLE shared_handle = nullptr; // Legacy handles aren't real handles and must not be closed
@@ -75,6 +77,8 @@ namespace D3D12Interop
             hr = context.device_12->OpenSharedHandle(shared_handle, IID_PPV_ARGS(&texture.resource_12));
          if (SUCCEEDED(hr) && unordered_access)
             hr = context.device_11->CreateUnorderedAccessView(texture.resource_11.Get(), nullptr, &texture.uav_11);
+         if (SUCCEEDED(hr) && render_target)
+            hr = context.device_11->CreateRenderTargetView(texture.resource_11.Get(), nullptr, &texture.rtv_11);
          if (FAILED(hr))
          {
             LogError(context, std::format("Failed to share a DX11 texture with DX12 ({}x{} format {}), hr = {:#010x}", width, height, int(format), unsigned(hr)));
@@ -184,12 +188,13 @@ namespace D3D12Interop
       context = {};
    }
 
-   bool UpdateSharedTexture(Context& context, SharedTexture& texture, UINT width, UINT height, DXGI_FORMAT format, bool unordered_access)
+   bool UpdateSharedTexture(Context& context, SharedTexture& texture, UINT width, UINT height, DXGI_FORMAT format, bool unordered_access, bool render_target)
    {
-      if (texture.resource_11 && texture.width == width && texture.height == height && texture.format == format && (texture.uav_11 != nullptr) == unordered_access)
+      if (texture.resource_11 && texture.width == width && texture.height == height && texture.format == format
+         && (texture.uav_11 != nullptr) == unordered_access && (texture.rtv_11 != nullptr) == render_target)
          return true;
       // The previous one might still be in use by DX12
-      return WaitForFence(context, context.fence_value) && CreateSharedTexture(context, texture, width, height, format, unordered_access);
+      return WaitForFence(context, context.fence_value) && CreateSharedTexture(context, texture, width, height, format, unordered_access, render_target);
    }
 
    bool UpdateSharedTextureFrom(Context& context, SharedTexture& texture, ID3D11Resource* source, bool is_depth, bool unordered_access)
@@ -232,7 +237,14 @@ namespace D3D12Interop
          static_cast<ID3D11Texture2D*>(source)->GetDesc(&desc); // Already verified to be a 2D texture by "UpdateSharedTextureFrom()"
          // The depth (not stencil) view of the typeless depth formats ("format_to_default_typed()" would pick float for 16 bit)
          D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
-         srv_desc.Format = (desc.Format == DXGI_FORMAT_R16_TYPELESS ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT(reshade::api::format_to_default_typed(reshade::api::format(desc.Format))));
+         if (desc.Format == DXGI_FORMAT_R16_TYPELESS)
+            srv_desc.Format = DXGI_FORMAT_R16_UNORM;
+         else if (desc.Format == DXGI_FORMAT_R24G8_TYPELESS || desc.Format == DXGI_FORMAT_D24_UNORM_S8_UINT)
+            srv_desc.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+         else if (desc.Format == DXGI_FORMAT_R32G8X24_TYPELESS || desc.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT)
+            srv_desc.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+         else
+            srv_desc.Format = DXGI_FORMAT(reshade::api::format_to_default_typed(reshade::api::format(desc.Format)));
          srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
          srv_desc.Texture2D.MipLevels = 1;
          HRESULT hr = E_INVALIDARG; // MSAA depth isn't supported

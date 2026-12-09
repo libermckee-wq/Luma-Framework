@@ -66,6 +66,8 @@
   <PropertyGroup>
     <UseLumaNGX>true</UseLumaNGX>
     <UseLumaFSR>true</UseLumaFSR>
+    <UseLumaDLSSG>true</UseLumaDLSSG>
+    <UseLumaXeSSFG>true</UseLumaXeSSFG>
     <LumaPackage>false</LumaPackage>
   </PropertyGroup>
 

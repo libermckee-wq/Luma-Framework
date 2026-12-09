@@ -504,6 +504,10 @@ namespace Streamline
       generate &= !custom_data->runtime_error;
 
       const FG::SettingsData& settings_data = custom_data->settings_data;
+      const FG::Resource& depth_input = frame_data.inputs[size_t(FG::InputType::Depth)];
+      const FG::Resource& mv_input = frame_data.inputs[size_t(FG::InputType::MotionVectors)];
+      const FG::Resource& hudless_input = frame_data.inputs[size_t(FG::InputType::HUDless)];
+      const FG::Resource& ui_input = frame_data.inputs[size_t(FG::InputType::UI)];
       sl::DLSSGOptions options = custom_data->options;
       options.mode = generate ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
       options.numFramesToGenerate = std::clamp(settings_data.generated_frames, 1u, custom_data->max_generated_frames);
@@ -520,9 +524,22 @@ namespace Streamline
          options.dynamicResWidth = 0;
          options.dynamicResHeight = 0;
       }
+      options.colorWidth = settings_data.output_width;
+      options.colorHeight = settings_data.output_height;
+      options.mvecDepthWidth = mv_input.width != 0 ? mv_input.width : (depth_input.width != 0 ? depth_input.width : settings_data.render_width);
+      options.mvecDepthHeight = mv_input.height != 0 ? mv_input.height : (depth_input.height != 0 ? depth_input.height : settings_data.render_height);
       options.colorBufferFormat = uint32_t(settings_data.output_format);
+      options.hudLessBufferFormat = hudless_input.resource ? uint32_t(settings_data.output_format) : 0u;
+      options.uiBufferFormat = ui_input.resource ? uint32_t(settings_data.output_format) : 0u;
+      options.enableUserInterfaceRecomposition = (hudless_input.resource && ui_input.resource) ? sl::Boolean::eTrue : sl::Boolean::eFalse;
       const bool options_changed = !custom_data->options_set || options.mode != custom_data->options.mode || options.numFramesToGenerate != custom_data->options.numFramesToGenerate || options.flags != custom_data->options.flags
-         || options.dynamicResWidth != custom_data->options.dynamicResWidth || options.dynamicResHeight != custom_data->options.dynamicResHeight || options.colorBufferFormat != custom_data->options.colorBufferFormat;
+         || options.dynamicResWidth != custom_data->options.dynamicResWidth || options.dynamicResHeight != custom_data->options.dynamicResHeight
+         || options.colorWidth != custom_data->options.colorWidth || options.colorHeight != custom_data->options.colorHeight
+         || options.mvecDepthWidth != custom_data->options.mvecDepthWidth || options.mvecDepthHeight != custom_data->options.mvecDepthHeight
+         || options.colorBufferFormat != custom_data->options.colorBufferFormat
+         || options.hudLessBufferFormat != custom_data->options.hudLessBufferFormat
+         || options.uiBufferFormat != custom_data->options.uiBufferFormat
+         || options.enableUserInterfaceRecomposition != custom_data->options.enableUserInterfaceRecomposition;
       if (options_changed)
       {
          const sl::Result result = custom_data->functions.dlssg_set_options(custom_data->viewport, options);

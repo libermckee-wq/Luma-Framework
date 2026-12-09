@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Package a Luma game addon locally, replicating the CI packaging
     (.github/workflows/build_and_release.yml "Create ZIP per addon").
@@ -172,10 +172,16 @@ try {
     # Frame Generation loads them from next to the addon (x64 only)
     if ($useLumaXeSSFG -and $Platform -ne "Win32") {
         $xessDir = Join-Path $repoRoot "Source\External\XeSS"
-        Copy-Item (Join-Path $xessDir "bin\libxess_fg.dll"), (Join-Path $xessDir "bin\libxell.dll") -Destination $tempDir -Force
-        New-Item -ItemType Directory -Path "$tempDir\Licenses" -Force | Out-Null
-        Copy-Item (Join-Path $xessDir "LICENSE.txt") -Destination "$tempDir\Licenses\XeSS_LICENSE.txt" -Force
-        Copy-Item (Join-Path $xessDir "third-party-programs.txt") -Destination "$tempDir\Licenses\XeSS_third-party-programs.txt" -Force
+        $xessFgDll = Join-Path $xessDir "bin\libxess_fg.dll"
+        $xellDll = Join-Path $xessDir "bin\libxell.dll"
+        if ((Test-Path $xessFgDll) -and (Test-Path $xellDll)) {
+            Copy-Item $xessFgDll, $xellDll -Destination $tempDir -Force
+            New-Item -ItemType Directory -Path "$tempDir\Licenses" -Force | Out-Null
+            Copy-Item (Join-Path $xessDir "LICENSE.txt") -Destination "$tempDir\Licenses\XeSS_LICENSE.txt" -Force
+            Copy-Item (Join-Path $xessDir "third-party-programs.txt") -Destination "$tempDir\Licenses\XeSS_third-party-programs.txt" -Force
+        } else {
+            Write-Warning "UseLumaXeSSFG is set but libxess_fg.dll/libxell.dll are missing in Source\External\XeSS\bin, XeSS-FG won't be bundled"
+        }
     }
     if ($useLumaDLSSG -and $Platform -ne "Win32") {
         $streamlineDir = Join-Path $repoRoot "Source\External\Streamline"
@@ -185,8 +191,11 @@ try {
         } else {
             Write-Warning "UseLumaDLSSG is set but Source\External\Streamline\bin\x64 has no dlls, DLSS-G won't be available"
         }
-        New-Item -ItemType Directory -Path "$tempDir\Licenses" -Force | Out-Null
-        Copy-Item (Join-Path $streamlineDir "license.txt") -Destination "$tempDir\Licenses\Streamline_LICENSE.txt" -Force
+        $streamlineLicense = Join-Path $streamlineDir "license.txt"
+        if (Test-Path $streamlineLicense) {
+            New-Item -ItemType Directory -Path "$tempDir\Licenses" -Force | Out-Null
+            Copy-Item $streamlineLicense -Destination "$tempDir\Licenses\Streamline_LICENSE.txt" -Force
+        }
     }
 
     # Addon at the zip root, under the canonical Luma-<Project>.addon name

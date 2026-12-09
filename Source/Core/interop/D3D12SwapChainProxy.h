@@ -66,9 +66,12 @@ namespace D3D12SwapChainProxy
    class Device
    {
    public:
+      using ConvertScRGBFn = std::function<bool(ID3D11DeviceContext* device_context, ID3D11Resource* source, ID3D11Texture2D* dest, ID3D11RenderTargetView* dest_rtv, UINT width, UINT height, bool hdr10)>;
+
       // Creates a DX12 device on the same adapter of the given native DX11 device. Returns nullptr on failure.
       // "get_depth_copy_shader" returns a new reference to Luma's "Copy Depth CS" (see "D3D12Interop::CopyDepth()").
-      static std::shared_ptr<Device> Create(ID3D11Device* native_device, std::function<ID3D11ComputeShader*()> get_depth_copy_shader);
+      // "convert_scrgb" optionally converts FP16 scRGB back/HUDless textures to HDR10 (R10G10B10A2_UNORM) or SDR (R8G8B8A8_UNORM).
+      static std::shared_ptr<Device> Create(ID3D11Device* native_device, std::function<ID3D11ComputeShader*()> get_depth_copy_shader, ConvertScRGBFn convert_scrgb = {});
       virtual ~Device() = default;
 
       virtual ID3D12Device* GetD3D12Device() const = 0;
@@ -95,6 +98,7 @@ namespace D3D12SwapChainProxy
       // Copies the game resource into the shared texture of the input (the depth is converted to R32_FLOAT with a compute shader), with its valid region (zero sizes mean the whole texture).
       // This changes the render targets and the compute shader state, the caller is expected to restore the pipeline state. Mips, arrays and MSAA aren't supported.
       virtual bool SetFrameInput(ID3D11DeviceContext* immediate_context, FG::InputType type, ID3D11Resource* resource, uint32_t left = 0, uint32_t top = 0, uint32_t width = 0, uint32_t height = 0) = 0;
+      virtual ID3D11Texture2D* GetPendingHUDlessTexture() const = 0;
       virtual void SetFrameConstants(const FG::FrameConstants& constants) = 0;
       // Unique id of the current frame (increased after every present)
       virtual uint32_t GetFrameId() const = 0;

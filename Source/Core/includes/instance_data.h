@@ -383,6 +383,14 @@ struct __declspec(uuid("cfebf6d4-d184-4e1a-ac14-09d088e560ca")) DeviceData
    // Set by the game (see "SetFrameGenerationSettings()"), protected by "s_mutex_reshade"
    FG::SettingsData fg_game_settings = {};
    bool fg_game_enabled = true;
+   com_ptr<ID3D11Texture2D> fg_scrgb_staging_texture;
+   com_ptr<ID3D11ShaderResourceView> fg_scrgb_staging_srv;
+   ID3D11Resource* fg_scrgb_cached_source = nullptr;
+   com_ptr<ID3D11ShaderResourceView> fg_scrgb_cached_srv;
+   com_ptr<ID3D11Texture2D> fg_hudless_comp_texture;
+   com_ptr<ID3D11ShaderResourceView> fg_hudless_comp_srv;
+   ID3D11Texture2D* fg_hudless_rtv_source = nullptr;
+   com_ptr<ID3D11RenderTargetView> fg_hudless_rtv;
 #endif
 
    // Resources:

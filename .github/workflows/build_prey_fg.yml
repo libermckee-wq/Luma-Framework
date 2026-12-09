@@ -1,0 +1,79 @@
+name: Build Prey Frame Generation Mod
+
+on:
+  push:
+    branches: [ prey-fg ]
+  workflow_dispatch:
+    inputs:
+      config:
+        description: 'Build configuration'
+        required: false
+        default: 'Publishing-Release'
+        type: choice
+        options:
+          - Publishing-Release
+          - Test-Release
+          - Development-Release
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Prey (${{ inputs.config || 'Publishing-Release' }}, x64)
+    runs-on: windows-2025-vs2026
+    env:
+      BUILD_CONFIG: ${{ inputs.config || 'Publishing-Release' }}
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Setup MSBuild
+      uses: microsoft/setup-msbuild@v1.1.2
+
+    - name: Integrate vcpkg with MSBuild
+      shell: pwsh
+      run: '& "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" integrate install'
+
+    - name: ReShade submodule SHA
+      id: reshade_sha
+      shell: pwsh
+      run: '"sha=$(git rev-parse HEAD:Source/External/reshade)" >> $env:GITHUB_OUTPUT'
+
+    - name: Cache ReShade
+      id: reshade_cache
+      uses: actions/cache@v6
+      with:
+        path: Source/External/reshade/bin/x64/Release/ReShade*.dll
+        key: reshade-v145-x64-${{ steps.reshade_sha.outputs.sha }}
+
+    - name: Build ReShade.sln Release
+      if: steps.reshade_cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      run: |
+        git -C Source/External/reshade fetch --unshallow --tags --no-recurse-submodules
+        msbuild "Source\External\reshade\ReShade.sln" /m /p:Configuration="Release" /p:Platform="64-bit" /p:PlatformToolset=v145
+
+    - name: Build Prey addon
+      shell: pwsh
+      run: |
+        ConvertTo-Json -Depth 3 @{ solution = @{ path = "Luma.sln"; projects = @("Source\Games\Prey\Prey.vcxproj") } } | Set-Content Luma.slnf
+        msbuild Luma.slnf /m /p:Configuration=$env:BUILD_CONFIG /p:Platform=x64 /p:DefineConstants="REMOTE_BUILD=1"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Package Luma-Prey ZIP
+      shell: pwsh
+      run: |
+        pwsh -ExecutionPolicy Bypass -File "Scripts/package.ps1" -Project "Prey" -Config "$env:BUILD_CONFIG" -Platform "x64" -OutDir "."
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Upload Luma-Prey artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: Luma-Prey-${{ env.BUILD_CONFIG }}-x64
+        path: Luma-Prey*.zip
+        if-no-files-found: error
+        compression-level: 0
