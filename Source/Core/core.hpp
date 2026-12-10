@@ -2385,6 +2385,15 @@ namespace
 
    void OnInitDevice(reshade::api::device* device)
    {
+#if ENABLE_D3D12_INTEROP
+      // Clear ReShade's D3D12Device wrapper private data from any unwrapped D3D12 device created in-process
+      // (e.g. external DLSS-NR bridges or Streamline) so ReShade's ID3D12DeviceExt/Ext2 hooks pass through safely.
+      if (device && device->get_api() == reshade::api::device_api::d3d12)
+      {
+         D3D12Interop::ClearReShadePrivateData(reinterpret_cast<ID3D12Device*>(device->get_native()));
+         return;
+      }
+#endif
       // Always skip this one, don't use "SKIP_UNSUPPORTED_DEVICE_API", some games create devices of other graphics API without actually doing anything with them (e.g. Deus Ex HR)
       if (!IsSupportedGraphicsAPI(device->get_api())) return;
 
