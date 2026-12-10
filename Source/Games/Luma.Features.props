@@ -187,7 +187,7 @@
     <Copy SourceFiles="@(_LumaStreamlineRuntimeFiles)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
   </Target>
 
-  <Target Name="LumaCopyXeSSFGRuntime" AfterTargets="Build" Condition="'$(UseLumaXeSSFG)'=='true' and '$(Platform)'!='Win32' and Exists('$(TargetDir)')">
+  <Target Name="LumaCopyXeSSFGRuntime" AfterTargets="Build" Condition="'$(UseLumaXeSSFG)'=='true' and '$(Platform)'!='Win32' and Exists('$(TargetDir)') and Exists('$(MSBuildThisFileDirectory)..\External\XeSS\bin\libxess_fg.dll') and Exists('$(MSBuildThisFileDirectory)..\External\XeSS\bin\libxell.dll')">
     <Copy SourceFiles="$(MSBuildThisFileDirectory)..\External\XeSS\bin\libxess_fg.dll;$(MSBuildThisFileDirectory)..\External\XeSS\bin\libxell.dll" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
   </Target>
 

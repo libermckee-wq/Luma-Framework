@@ -185,7 +185,8 @@ try {
     }
     if ($useLumaDLSSG -and $Platform -ne "Win32") {
         $streamlineDir = Join-Path $repoRoot "Source\External\Streamline"
-        $streamlineDlls = Get-ChildItem (Join-Path $streamlineDir "bin\x64") -Filter "*.dll" -ErrorAction SilentlyContinue
+        $streamlineBinDir = Join-Path $streamlineDir "bin\x64"
+        $streamlineDlls = if (Test-Path $streamlineBinDir) { Get-ChildItem $streamlineBinDir -Filter "*.dll" -ErrorAction SilentlyContinue } else { $null }
         if ($streamlineDlls) {
             $streamlineDlls | Copy-Item -Destination $tempDir -Force
         } else {
@@ -205,6 +206,7 @@ try {
     if ([string]::IsNullOrEmpty($OutDir)) { $OutDir = $addonFile.DirectoryName }
     $OutDir = $OutDir.TrimEnd('\')
     New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+    $OutDir = (Resolve-Path -LiteralPath $OutDir).ProviderPath
     $zipPath = Join-Path $OutDir $zipName
     # Same archive as "Compress-Archive", just faster
     Add-Type -AssemblyName System.IO.Compression.FileSystem
