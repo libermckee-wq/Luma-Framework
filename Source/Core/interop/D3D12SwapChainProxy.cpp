@@ -456,6 +456,16 @@ namespace D3D12SwapChainProxy
       ID3D12Device* GetD3D12Device() const override { return interop.device_12.Get(); }
       IDXGIAdapter* GetAdapter() const override { return interop.adapter.Get(); }
 
+      bool InitFrameGeneration(FG::FrameGenerationImpl* implementation, FG::InstanceData*& instance_data) override
+      {
+         if (!implementation)
+            return false;
+         ScopedInternalObjectsCreation internal_objects_creation;
+         const bool ok = implementation->Init(instance_data, interop.adapter.Get(), interop.device_12.Get());
+         D3D12Interop::ClearReShadePrivateData(interop.device_12.Get());
+         return ok;
+      }
+
       bool SetFrameGeneration(FG::FrameGenerationImpl* implementation, FG::InstanceData* instance_data) override
       {
          const std::lock_guard lock(mutex);
@@ -481,6 +491,7 @@ namespace D3D12SwapChainProxy
          interop.command_queue = command_queue;
          fg_implementation = implementation;
          fg_instance_data = instance_data;
+         D3D12Interop::ClearReShadePrivateData(interop.device_12.Get());
          return true;
       }
 
@@ -726,6 +737,7 @@ namespace D3D12SwapChainProxy
          d3d12_desc = desc;
          color_space_set = false;
          SyncColorSpace();
+         D3D12Interop::ClearReShadePrivateData(device->interop.device_12.Get());
          return S_OK;
       }
 
@@ -993,7 +1005,11 @@ namespace D3D12SwapChainProxy
 
          generating_frames = false;
          if (fg_implementation && fg_instance_data && fg_instance_data->is_supported)
+         {
+            if (generate)
+               D3D12Interop::ClearReShadePrivateData(interop.device_12.Get());
             generating_frames = fg_implementation->PrepareFrame(fg_instance_data, command_list, frame_data, generate);
+         }
 
          // Submitted even if something failed, to keep the DX11/DX12 sync consistent.
          // DX11 waits for it, so it can write the shared textures again in the next frame (frame generation copied the inputs on our command list).

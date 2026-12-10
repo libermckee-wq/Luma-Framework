@@ -18,6 +18,8 @@ namespace D3D12Interop
 
       // ReShade's interface ID to query the original object from its proxies (see "com_utils.hpp")
       constexpr GUID IID_UnwrappedObject = {0x7f2c9a11, 0x3b4e, 0x4d6a, {0x81, 0x2f, 0x5e, 0x9c, 0xd3, 0x7a, 0x1b, 0x42}};
+      // ReShade's private data GUID storing D3D12Device* on wrapped ID3D12Device instances ("__uuidof(D3D12Device)")
+      constexpr GUID IID_ReShadeD3D12Device = {0x2523aff4, 0x978b, 0x4939, {0xba, 0x16, 0x8e, 0xe8, 0x76, 0xa4, 0xcb, 0x2a}};
 
       void Log(reshade::log::level level, const std::string& message)
       {
@@ -174,6 +176,25 @@ namespace D3D12Interop
 
       Log(reshade::log::level::info, std::format("Initialized{}", context.device_12_wrapped ? " (unwrapped the ReShade DX12 device)" : ""));
       return true;
+   }
+
+   void ClearReShadePrivateData(ID3D12Device* device)
+   {
+      if (!device)
+         return;
+      void* proxy = nullptr;
+      UINT size = sizeof(proxy);
+      if (SUCCEEDED(device->GetPrivateData(IID_ReShadeD3D12Device, &size, &proxy)) && proxy != nullptr)
+      {
+         device->SetPrivateData(IID_ReShadeD3D12Device, 0, nullptr);
+         proxy = nullptr;
+         size = sizeof(proxy);
+         if (SUCCEEDED(device->GetPrivateData(IID_ReShadeD3D12Device, &size, &proxy)) && proxy != nullptr)
+         {
+            void* null_proxy = nullptr;
+            device->SetPrivateData(IID_ReShadeD3D12Device, sizeof(null_proxy), &null_proxy);
+         }
+      }
    }
 
    bool WaitForIdle(Context& context)

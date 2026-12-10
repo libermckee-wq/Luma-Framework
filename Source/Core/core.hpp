@@ -2338,6 +2338,9 @@ namespace
 
    bool OnCreateDevice(reshade::api::device_api api, uint32_t& api_version)
    {
+#if ENABLE_FG
+      if (D3D12SwapChainProxy::IsCreatingInternalObjects()) return false;
+#endif
 #if !CHECK_GRAPHICS_API_COMPATIBILITY
 #if DEVELOPMENT || TEST
       ASSERT_ONCE_MSG(api == reshade::api::device_api::d3d11, "Luma only supports DirectX 11 at the moment, add \"CHECK_GRAPHICS_API_COMPATIBILITY\" to ignore calls from other APIs");
@@ -2722,7 +2725,7 @@ namespace
                if (!FG::AreTypesEqual(local_fg_user_type, fg_implementation.first))
                   continue;
                FG::InstanceData* fg_instance_data = nullptr;
-               fg_implementation.second->Init(fg_instance_data, device_data.fg_proxy_device->GetAdapter(), device_data.fg_proxy_device->GetD3D12Device());
+               device_data.fg_proxy_device->InitFrameGeneration(fg_implementation.second.get(), fg_instance_data);
                if (fg_instance_data && fg_instance_data->is_supported && device_data.fg_proxy_device->SetFrameGeneration(fg_implementation.second.get(), fg_instance_data))
                {
                   device_data.fg_type = fg_implementation.first;

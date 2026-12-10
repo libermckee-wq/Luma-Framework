@@ -77,6 +77,8 @@ namespace D3D12SwapChainProxy
       virtual ID3D12Device* GetD3D12Device() const = 0;
       virtual IDXGIAdapter* GetAdapter() const = 0;
 
+      // Initializes a frame generation implementation while suppressing ReShade's non-DX11 device checks.
+      virtual bool InitFrameGeneration(FG::FrameGenerationImpl* implementation, FG::InstanceData*& instance_data) = 0;
       // The frame generation implementation used by the swapchains created from now on (it's not owned by the proxy, it needs to outlive it).
       // This needs to be called (once) before the first swapchain is created, as it creates the DX12 queue. Returns false on failure.
       virtual bool SetFrameGeneration(FG::FrameGenerationImpl* implementation, FG::InstanceData* instance_data) = 0;

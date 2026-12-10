@@ -61,6 +61,9 @@ namespace D3D12Interop
 
    // "adapter" is optional (it's retrieved from the device otherwise)
    bool Init(Context& context, ID3D11Device* device, IDXGIAdapter* adapter = nullptr);
+   // Removes ReShade's D3D12Device wrapper private data from an unwrapped device so ReShade's
+   // global ID3D12DeviceExt/Ext2 vtable hooks pass native descriptor handles straight through.
+   void ClearReShadePrivateData(ID3D12Device* device);
    // Returns false if the GPU might still be using the resources (they should be leaked then)
    bool WaitForIdle(Context& context);
    void Deinit(Context& context);
