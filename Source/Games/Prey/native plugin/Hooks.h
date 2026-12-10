@@ -76,25 +76,25 @@ namespace Hooks
 		static inline RE::CTexture* ptexPostAATarget;
 		static inline RE::CTexture* ptexUpscaleTarget;
 
-		static inline std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_OnD3D11PostCreateDevice = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_CreateRenderTarget_SceneDiffuse = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_CreateTextureObject_SceneDiffuse = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_CreateRenderTarget_PrevBackBuffer0A = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_CreateRenderTarget_PrevBackBuffer1A = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_CreateRenderTarget_PrevBackBuffer0B = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_CreateRenderTarget_PrevBackBuffer1B = nullptr;
+		static std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_OnD3D11PostCreateDevice;
+		static std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_CreateRenderTarget_SceneDiffuse;
+		static std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_CreateTextureObject_SceneDiffuse;
+		static std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_CreateRenderTarget_PrevBackBuffer0A;
+		static std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_CreateRenderTarget_PrevBackBuffer1A;
+		static std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_CreateRenderTarget_PrevBackBuffer0B;
+		static std::unique_ptr<DKUtil::Hook::RelHookHandle> hookHandle_CreateRenderTarget_PrevBackBuffer1B;
 
-		static inline std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_swapchain = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_tonemapTarget1 = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_tonemapTarget2 = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_tonemapTarget3 = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_tonemapTarget4 = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_postAATarget1 = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_postAATarget2 = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_postAATarget3 = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_upscaleTarget1 = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_upscaleTarget2 = nullptr;
-		static inline std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_upscaleTarget3 = nullptr;
+		static std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_swapchain;
+		static std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_tonemapTarget1;
+		static std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_tonemapTarget2;
+		static std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_tonemapTarget3;
+		static std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_tonemapTarget4;
+		static std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_postAATarget1;
+		static std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_postAATarget2;
+		static std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_postAATarget3;
+		static std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_upscaleTarget1;
+		static std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_upscaleTarget2;
+		static std::unique_ptr<DKUtil::Hook::ASMPatchHandle> asmPatchHandle_upscaleTarget3;
 	};
 
 	void Install();

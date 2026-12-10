@@ -9,6 +9,26 @@
 
 namespace Hooks
 {
+	std::unique_ptr<DKUtil::Hook::RelHookHandle> Hooks::hookHandle_OnD3D11PostCreateDevice = nullptr;
+	std::unique_ptr<DKUtil::Hook::RelHookHandle> Hooks::hookHandle_CreateRenderTarget_SceneDiffuse = nullptr;
+	std::unique_ptr<DKUtil::Hook::RelHookHandle> Hooks::hookHandle_CreateTextureObject_SceneDiffuse = nullptr;
+	std::unique_ptr<DKUtil::Hook::RelHookHandle> Hooks::hookHandle_CreateRenderTarget_PrevBackBuffer0A = nullptr;
+	std::unique_ptr<DKUtil::Hook::RelHookHandle> Hooks::hookHandle_CreateRenderTarget_PrevBackBuffer1A = nullptr;
+	std::unique_ptr<DKUtil::Hook::RelHookHandle> Hooks::hookHandle_CreateRenderTarget_PrevBackBuffer0B = nullptr;
+	std::unique_ptr<DKUtil::Hook::RelHookHandle> Hooks::hookHandle_CreateRenderTarget_PrevBackBuffer1B = nullptr;
+
+	std::unique_ptr<DKUtil::Hook::ASMPatchHandle> Hooks::asmPatchHandle_swapchain = nullptr;
+	std::unique_ptr<DKUtil::Hook::ASMPatchHandle> Hooks::asmPatchHandle_tonemapTarget1 = nullptr;
+	std::unique_ptr<DKUtil::Hook::ASMPatchHandle> Hooks::asmPatchHandle_tonemapTarget2 = nullptr;
+	std::unique_ptr<DKUtil::Hook::ASMPatchHandle> Hooks::asmPatchHandle_tonemapTarget3 = nullptr;
+	std::unique_ptr<DKUtil::Hook::ASMPatchHandle> Hooks::asmPatchHandle_tonemapTarget4 = nullptr;
+	std::unique_ptr<DKUtil::Hook::ASMPatchHandle> Hooks::asmPatchHandle_postAATarget1 = nullptr;
+	std::unique_ptr<DKUtil::Hook::ASMPatchHandle> Hooks::asmPatchHandle_postAATarget2 = nullptr;
+	std::unique_ptr<DKUtil::Hook::ASMPatchHandle> Hooks::asmPatchHandle_postAATarget3 = nullptr;
+	std::unique_ptr<DKUtil::Hook::ASMPatchHandle> Hooks::asmPatchHandle_upscaleTarget1 = nullptr;
+	std::unique_ptr<DKUtil::Hook::ASMPatchHandle> Hooks::asmPatchHandle_upscaleTarget2 = nullptr;
+	std::unique_ptr<DKUtil::Hook::ASMPatchHandle> Hooks::asmPatchHandle_upscaleTarget3 = nullptr;
+
 	RE::ETEX_Format LDRPostProcessFormat = defaultLDRPostProcessFormat;
 	RE::ETEX_Format HDRPostProcessFormat = defaultHDRPostProcessFormat;
 
